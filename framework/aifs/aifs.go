@@ -29,9 +29,15 @@ type Server struct {
 	topology *Topology
 	config   *Config
 	backend  Completer
-	saveMu   sync.Mutex
-	nextID   atomic.Uint64
+	rag      RAG
+	// embedModelName is the model used for embeddings.
+	embedModelName string
+	saveMu         sync.Mutex
+	nextID         atomic.Uint64
 }
+
+// maxFacts bounds how many knowledge-graph facts accompany a question.
+const maxFacts = 10
 
 // ErrTooManySessions is returned when Config.MaxSessions is reached.
 var ErrTooManySessions = errors.New("session limit reached")
@@ -62,6 +68,7 @@ func NewServer(cfg *Config) *Server {
 	if cfg.EnableTopology && cfg.Seed120Cell {
 		s.topology.Seed120Cell()
 	}
+	s.embedModelName = cfg.EmbedModel
 	if cfg.Backend.BaseURL != "" {
 		s.backend = NewHTTPBackend(cfg.Backend.BaseURL, cfg.Backend.APIKey())
 	}
@@ -85,24 +92,38 @@ func (s *Server) completer() Completer {
 // serves, keeping the active model if the backend still offers it.
 func (s *Server) SyncModels(ctx context.Context) error {
 	lister, ok := s.completer().(interface {
-		ListModels(context.Context) ([]string, error)
+		ListModels(context.Context) ([]ModelConfig, error)
 	})
 	if !ok {
 		return ErrNoBackend
 	}
-	ids, err := lister.ListModels(ctx)
+	all, err := lister.ListModels(ctx)
 	if err != nil {
 		return err
 	}
-	if len(ids) == 0 {
-		return errors.New("backend serves no models")
+	// Only chat models belong in the registry sessions choose from; the
+	// first embedding model serves embed and rag unless one is configured.
+	var chat []ModelConfig
+	embed := ""
+	for _, m := range all {
+		switch m.Type {
+		case "", "chat":
+			chat = append(chat, m)
+		case "embedding":
+			if embed == "" {
+				embed = m.Name
+			}
+		}
 	}
-	models := make([]ModelConfig, 0, len(ids))
-	for _, id := range ids {
-		provider, _, _ := strings.Cut(id, ":")
-		models = append(models, ModelConfig{Name: id, Provider: provider})
+	if len(chat) == 0 {
+		return errors.New("backend serves no chat models")
 	}
-	s.models.Replace(models)
+	s.models.Replace(chat)
+	if s.config.EmbedModel == "" && embed != "" {
+		s.mu.Lock()
+		s.embedModelName = embed
+		s.mu.Unlock()
+	}
 	return nil
 }
 
@@ -123,7 +144,13 @@ func (s *Server) ask(ctx context.Context, sess *Session, query string, emit func
 	sess.askMu.Lock()
 	defer sess.askMu.Unlock()
 
-	msgs, model := sess.prompt(query)
+	// Asking about something draws the graph's attention to it, and what
+	// the graph knows about it goes to the model with the question.
+	var facts []string
+	if s.config.EnableKnowledge {
+		facts = s.graph.Attend(query, maxFacts)
+	}
+	msgs, model := sess.prompt(query, facts)
 	var reply string
 	var err error
 	if streamer, ok := backend.(StreamCompleter); ok && emit != nil {
@@ -210,10 +237,10 @@ type Session struct {
 
 // prompt builds the message list for the next exchange: the session context
 // as a system message, the history so far, then the new query.
-func (s *Session) prompt(query string) ([]Message, string) {
+func (s *Session) prompt(query string, facts []string) ([]Message, string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	msgs := make([]Message, 0, len(s.Messages)+2)
+	msgs := make([]Message, 0, len(s.Messages)+3)
 	if len(s.Context) > 0 {
 		keys := make([]string, 0, len(s.Context))
 		for k := range s.Context {
@@ -226,6 +253,10 @@ func (s *Session) prompt(query string) ([]Message, string) {
 			fmt.Fprintf(&b, "%s=%s\n", k, s.Context[k])
 		}
 		msgs = append(msgs, Message{Role: "system", Content: b.String()})
+	}
+	if len(facts) > 0 {
+		msgs = append(msgs, Message{Role: "system", Content: "Facts from the knowledge graph, as (relation subject object <strength, confidence>):\n" +
+			strings.Join(facts, "\n") + "\n"})
 	}
 	msgs = append(msgs, s.Messages...)
 	msgs = append(msgs, Message{Role: "user", Content: query, Timestamp: time.Now()})

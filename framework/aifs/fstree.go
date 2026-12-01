@@ -30,6 +30,8 @@ type FSNode struct {
 	// over time: it may block until data at offset exists, and returns no
 	// data at the end of the file.
 	ReadAtFn func(offset uint64, count uint32) ([]byte, error)
+	// CloseFn, if set, runs when an open of the node is closed.
+	CloseFn func() error
 	// LookupFn and ListFn supply children that come and go at runtime.
 	LookupFn func(name string) *FSNode
 	ListFn   func() []*FSNode
@@ -111,17 +113,15 @@ func FSTree(srv *Server) *FSNode {
 	root := dir("ai")
 
 	features := dir("features")
-	features.Children["chat"] = file("chat", func() string {
-		return "name: chat\ntype: conversational\ndescription: Multi-turn conversational AI with session state\nstatus: available\n"
-	})
-	for _, f := range []struct{ name, typ, desc string }{
-		{"complete", "code-completion", "Code completion and generation"},
-		{"embed", "embeddings", "Text embeddings for semantic search"},
-		{"rag", "retrieval-augmented-generation", "Query documents with embeddings + BM25 ranking"},
+	for _, f := range []struct{ name, typ, desc, path string }{
+		{"chat", "conversational", "Multi-turn conversation with session state", "sessions/clone"},
+		{"complete", "completion", "One-shot answer to a prompt, no session", "complete"},
+		{"embed", "embeddings", "Text to embedding vector", "embed"},
+		{"rag", "retrieval-augmented-generation", "Answer questions from indexed documents (embedding similarity)", "rag/"},
 	} {
 		f := f
 		features.Children[f.name] = file(f.name, func() string {
-			return fmt.Sprintf("name: %s\ntype: %s\ndescription: %s\nstatus: planned\n", f.name, f.typ, f.desc)
+			return fmt.Sprintf("name: %s\ntype: %s\ndescription: %s\npath: %s\n", f.name, f.typ, f.desc, f.path)
 		})
 	}
 	root.Children["features"] = features
@@ -186,7 +186,7 @@ func FSTree(srv *Server) *FSNode {
 		// line; reading it documents the syntax.
 		knowledge.Children["ctl"] = rwfile("ctl",
 			func() string {
-				return "node TypeName name [strength confidence]\nlink TypeName id id... [tv strength confidence]\n"
+				return "node TypeName name [strength confidence]\nlink TypeName id id... [tv strength confidence]\ninfer [limit]\nstimulate id [amount]\ntick\n"
 			},
 			func(data string) error {
 				var firstErr error
@@ -202,19 +202,17 @@ func FSTree(srv *Server) *FSNode {
 				return firstErr
 			},
 		)
+		// attention shows what the graph is currently focused on.
+		knowledge.Children["attention"] = file("attention", func() string { return srv.graph.AttentionReport(20) })
 		knowledge.Children["concepts"] = file("concepts", func() string {
 			return strings.Join(srv.graph.ListConcepts(), "\n") + "\n"
 		})
 		knowledge.Children["relations"] = file("relations", func() string {
 			var b strings.Builder
-			for _, link := range srv.graph.GetByType(InheritanceLink) {
-				fmt.Fprintf(&b, "%s\n", link)
-			}
-			for _, link := range srv.graph.GetByType(SimilarityLink) {
-				fmt.Fprintf(&b, "%s\n", link)
-			}
-			for _, link := range srv.graph.GetByType(EvaluationLink) {
-				fmt.Fprintf(&b, "%s\n", link)
+			for _, typ := range []AtomType{InheritanceLink, SimilarityLink, EvaluationLink, MemberLink, ListLink} {
+				for _, link := range srv.graph.GetByType(typ) {
+					fmt.Fprintf(&b, "%d\t%s\n", link.ID, srv.graph.Describe(link))
+				}
 			}
 			return b.String()
 		})
@@ -295,6 +293,8 @@ func FSTree(srv *Server) *FSNode {
 		)
 		root.Children["topology"] = topology
 	}
+
+	toolNodes(srv, root)
 
 	// config is read-only; the model for new sessions is models/active.
 	root.Children["config"] = file("config", func() string {

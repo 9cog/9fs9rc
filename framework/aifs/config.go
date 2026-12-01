@@ -14,6 +14,9 @@ type Config struct {
 	// (600 vertices, 1200 edges, 120 dodecahedral cells) at startup.
 	Seed120Cell bool          `json:"seed_120cell"`
 	Backend     BackendConfig `json:"backend"`
+	// EmbedModel is the model for embed and rag. If empty, the first
+	// embedding model the backend lists is used.
+	EmbedModel string `json:"embed_model"`
 	// StateFile, if set, is where sessions, the knowledge graph, the active
 	// model and the lifecycle phase are saved after every change and
 	// restored from by LoadState.

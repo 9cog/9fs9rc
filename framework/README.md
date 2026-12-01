@@ -103,13 +103,51 @@ cat /ai/knowledge/query               # your last result (kept per user)
 Asserting a node or link that already exists revises its truth value instead
 of adding a duplicate. The query form is `LinkType atom_id [slot]`.
 
+The graph also reasons and pays attention:
+
+```rc
+echo infer > /ai/knowledge/ctl        # Cat->Mammal, Mammal->Animal gives Cat->Animal
+cat /ai/knowledge/relations           # inferred links are marked
+cat /ai/knowledge/attention           # what the graph is focused on
+```
+
+- **Inference** is forward-chaining deduction over `InheritanceLink` only.
+  Strength is the product of the premises' strengths (a lower bound of PLN's
+  full deduction formula, which needs term probabilities this graph does not
+  hold); confidence is the product of their confidences, discounted. Inferred
+  links never overwrite or reinforce stated ones.
+- **Attention** is a short-term importance per atom that rises when an atom is
+  used, spreads to its neighbours and decays (`stimulate id`, `tick`). It is a
+  small relative of OpenCog's ECAN, without the economics.
+- **Chat uses both.** When a session question mentions a concept by name, that
+  concept is stimulated and the links about it are sent to the model with the
+  question, most important first.
+
+### 4. One-shot prompts, embeddings and documents
+
+```rc
+echo 'name three sorting algorithms' > /ai/complete; cat /ai/complete
+echo 'some text' > /ai/embed; cat /ai/embed        # the vector, space separated
+
+{echo notes; cat notes.txt} > /ai/rag/add          # first line is the name
+cat /ai/rag/add                                    # "added notes: 12 chunks", or the error
+echo 'what did we decide about caching?' > /ai/rag/query; cat /ai/rag/query
+```
+
+`rag/query` embeds the question, takes the four most similar chunks and has
+the model answer from them, listing its sources. `rag/search` returns the
+chunks without asking the model; `rag/docs` lists what is indexed;
+`echo remove notes > /ai/rag/ctl` drops a document. Retrieval is by embedding
+similarity only (no keyword ranking, no reranker), and needs an embedding model
+in the backend (`-embed-model`, or the first one aichat lists).
+
 ## Core Concepts
 
 ### AI-as-Filesystem
 
 ```
 /ai/
-├── features/           # chat (available); complete, embed, rag (planned)
+├── features/           # one descriptor per capability, with its path
 ├── sessions/
 │   ├── clone           # open + read: allocates a session, returns its ID
 │   └── {id}/           # mode 0700, owned by the user who cloned it
@@ -122,7 +160,10 @@ of adding a duplicate. The query form is `LinkType atom_id [slot]`.
 ├── models/
 │   ├── list            # models the backend serves
 │   └── active          # model given to new sessions (read/write)
-├── knowledge/          # stats, concepts, relations, query, ctl (add atoms)
+├── knowledge/          # stats, concepts, relations, attention, query, ctl
+├── complete            # one-shot prompt, no session (result kept per user)
+├── embed               # text in, embedding vector out
+├── rag/                # add, docs, search, query, ctl
 ├── topology/           # vertices, edges, cells, lifecycle (120-cell seeded)
 └── config              # read-only server settings
 ```
@@ -136,11 +177,20 @@ serve other machines, put an authenticating transport in front of it.
 
 ### Status
 
-Working and tested end to end: sessions, model selection, the knowledge graph
-store, the 120-cell topology, persistence, streaming replies, and the 9P
-server. Not yet
-implemented: the `complete`, `embed` and `rag` features,
-inference over the knowledge graph, and feeding it from cogpwsh.
+Working and tested end to end over 9P: sessions, model selection, streaming
+replies, the knowledge graph with deduction and attention, `complete`, `embed`,
+`rag`, the 120-cell topology, and persistence. It has been run against a real
+`aichat --serve`, with a stand-in provider behind it.
+
+Not done: authentication; a Linux kernel mount has not been tried; the
+knowledge graph is not fed from cogpwsh nor the topology from 120c's data; the
+Hurd/Cognumach bridge described in cogpwsh's AGI-OS notes does not exist.
+
+### Sibling repositories
+
+`repos.json` records the commit of each sibling repository this framework was
+last checked against, and `scripts/fetch-repos.sh [dir]` clones them at those
+commits.
 
 ## Design Principles
 

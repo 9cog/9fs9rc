@@ -214,19 +214,43 @@ func (b *HTTPBackend) CompleteStream(ctx context.Context, model string, msgs []M
 	return reply.String(), nil
 }
 
-// ListModels returns the model IDs the backend serves.
-func (b *HTTPBackend) ListModels(ctx context.Context) ([]string, error) {
+// ListModels returns the models the backend serves.
+func (b *HTTPBackend) ListModels(ctx context.Context) ([]ModelConfig, error) {
 	var resp struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID   string `json:"id"`
+			Type string `json:"type"`
 		} `json:"data"`
 	}
 	if err := b.do(ctx, http.MethodGet, "/models", nil, &resp); err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(resp.Data))
+	models := make([]ModelConfig, 0, len(resp.Data))
 	for _, m := range resp.Data {
-		ids = append(ids, m.ID)
+		provider, _, _ := strings.Cut(m.ID, ":")
+		models = append(models, ModelConfig{Name: m.ID, Provider: provider, Type: m.Type})
 	}
-	return ids, nil
+	return models, nil
+}
+
+// Embed implements Embedder.
+func (b *HTTPBackend) Embed(ctx context.Context, model string, inputs []string) ([][]float32, error) {
+	req := struct {
+		Model string   `json:"model"`
+		Input []string `json:"input"`
+	}{Model: model, Input: inputs}
+	var resp struct {
+		Data []struct {
+			Index     int       `json:"index"`
+			Embedding []float32 `json:"embedding"`
+		} `json:"data"`
+	}
+	if err := b.do(ctx, http.MethodPost, "/embeddings", req, &resp); err != nil {
+		return nil, err
+	}
+	vecs := make([][]float32, len(resp.Data))
+	for i, d := range resp.Data {
+		vecs[i] = d.Embedding
+	}
+	return vecs, nil
 }

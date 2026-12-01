@@ -24,6 +24,7 @@ func main() {
 	listen := flag.String("listen", "", "listen address (default "+cfg.ListenAddr+")")
 	backend := flag.String("backend", "", "OpenAI-compatible backend base URL (default "+cfg.Backend.BaseURL+")")
 	model := flag.String("model", "", "model for new sessions (default "+cfg.DefaultModel+")")
+	embedModel := flag.String("embed-model", "", "model for embed and rag (default: the backend's first embedding model)")
 	state := flag.String("state", "", "file to persist sessions and the knowledge graph in (default: none, state is lost on exit)")
 	debug := flag.Int("debug", 0, "go9p debug level")
 	flag.Parse()
@@ -45,6 +46,9 @@ func main() {
 	}
 	if *model != "" {
 		cfg.DefaultModel = *model
+	}
+	if *embedModel != "" {
+		cfg.EmbedModel = *embedModel
 	}
 	if *state != "" {
 		cfg.StateFile = *state

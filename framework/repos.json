@@ -1,0 +1,53 @@
+{
+  "note": "Commits of the sibling repositories this framework was last checked against. Update after merging.",
+  "repos": [
+    {
+      "repo": "9-p9/go9p",
+      "role": "9P2000 library aifs is built on",
+      "branch": "claude/consolidate-repos-framework-Uy8EC",
+      "commit": "412f6c842edfb0844daa8668002e8f7db6f081f3"
+    },
+    {
+      "repo": "9-p9/diod",
+      "role": "9P2000.L server (not wired to aifs)",
+      "branch": "claude/consolidate-repos-framework-Uy8EC",
+      "commit": "ee4221b51601ec8d7aaef02a1a82546561230ec5"
+    },
+    {
+      "repo": "9-p9/lua9p",
+      "role": "Lua 9P client",
+      "branch": "claude/consolidate-repos-framework-Uy8EC",
+      "commit": "e578746a51e0b108eb7bd6518d83aca0c06c23e2"
+    },
+    {
+      "repo": "9-p9/plan9",
+      "role": "Plan 9 reference sources",
+      "branch": "claude/consolidate-repos-framework-Uy8EC",
+      "commit": "2e39e5dd3c27bf41915668bcc5abc64773ec183f"
+    },
+    {
+      "repo": "9cog/aichat",
+      "role": "LLM backend (aichat --serve)",
+      "branch": "claude/consolidate-repos-framework-Uy8EC",
+      "commit": "3325ab279cfb89274a36286a496e48769f478428"
+    },
+    {
+      "repo": "9cog/airc",
+      "role": "rc shell and 9cog.rc commands",
+      "branch": "claude/consolidate-repos-framework-Uy8EC",
+      "commit": "5f438a17ce1f8cb6aea78223898214bf35748b14"
+    },
+    {
+      "repo": "9cog/cogpwsh",
+      "role": "OpenCog atoms in PowerShell (not wired to aifs)",
+      "branch": "claude/consolidate-repos-framework-Uy8EC",
+      "commit": "b8490f9aff9710876c35f2bed163c112e1d52c8a"
+    },
+    {
+      "repo": "9cog/120c",
+      "role": "120-cell model in Python (not wired to aifs)",
+      "branch": "claude/consolidate-repos-framework-Uy8EC",
+      "commit": "437d47b67c75cd729c43e0f83e96cff411498167"
+    }
+  ]
+}

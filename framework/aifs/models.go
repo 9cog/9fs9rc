@@ -12,6 +12,8 @@ type ModelConfig struct {
 	Name      string `json:"name"`
 	Provider  string `json:"provider"`
 	MaxTokens int    `json:"max_tokens"`
+	// Type is "chat" (or empty), "embedding" or "reranker".
+	Type string `json:"type,omitempty"`
 }
 
 // ModelRegistry tracks available models.

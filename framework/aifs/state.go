@@ -26,6 +26,7 @@ type snapshot struct {
 	Sessions    []sessionState `json:"sessions"`
 	NextAtom    uint64         `json:"next_atom"`
 	Atoms       []*Atom        `json:"atoms"`
+	RAG         []ragChunk     `json:"rag,omitempty"`
 }
 
 type sessionState struct {
@@ -59,6 +60,9 @@ func (s *Server) snapshot() *snapshot {
 	}
 	snap.NextSession = s.nextID.Load()
 	snap.Atoms, snap.NextAtom = s.graph.export()
+	s.rag.mu.RLock()
+	snap.RAG = append([]ragChunk(nil), s.rag.chunks...)
+	s.rag.mu.RUnlock()
 	return snap
 }
 
@@ -126,6 +130,10 @@ func (s *Server) LoadState() error {
 	if err := s.graph.restore(snap.Atoms, snap.NextAtom); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
+
+	s.rag.mu.Lock()
+	s.rag.chunks = snap.RAG
+	s.rag.mu.Unlock()
 
 	s.mu.Lock()
 	s.sessions = make(map[uint64]*Session, len(snap.Sessions))

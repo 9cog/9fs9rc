@@ -243,7 +243,17 @@ func (n *NineP) Write(req *go9p.SrvReq) {
 	req.RespondRwrite(uint32(len(req.Tc.Data)))
 }
 
-func (n *NineP) Clunk(req *go9p.SrvReq) { req.RespondRclunk() }
+func (n *NineP) Clunk(req *go9p.SrvReq) {
+	if fid, ok := req.Fid.Aux.(*fidState); ok && fid.handle != nil && fid.handle.CloseFn != nil {
+		handle := fid.handle
+		fid.handle = nil
+		if err := handle.CloseFn(); err != nil {
+			req.RespondError(toError(err))
+			return
+		}
+	}
+	req.RespondRclunk()
+}
 
 func (n *NineP) Stat(req *go9p.SrvReq) {
 	req.RespondRstat(n.stat(req.Fid.Aux.(*fidState).node()))

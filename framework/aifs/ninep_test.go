@@ -57,8 +57,14 @@ func write9P(t *testing.T, c *go9p.Clnt, path, data string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = f.Write([]byte(data))
-	return err
+	for buf := []byte(data); len(buf) > 0; {
+		n, err := f.Write(buf)
+		if err != nil {
+			return err
+		}
+		buf = buf[n:]
+	}
+	return nil
 }
 
 // TestNinePEndToEnd drives the whole path a shell takes: 9P client -> aifs

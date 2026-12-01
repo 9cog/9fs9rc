@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -236,7 +237,35 @@ func fakeOpenAI(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"data":[{"id":"claude:claude-sonnet-5-5"},{"id":"openai:gpt-test"}]}`)
+		fmt.Fprint(w, `{"data":[{"id":"claude:claude-sonnet-5-5","type":"chat"},{"id":"openai:gpt-test"},`+
+			`{"id":"fake:embedder","type":"embedding"},{"id":"fake:ranker","type":"reranker"}]}`)
+	})
+	// Embeddings are bags of words hashed into 64 buckets, so texts that
+	// share words are similar.
+	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string
+			Input []string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != "fake:embedder" {
+			http.Error(w, "bad embeddings request for model "+req.Model, http.StatusBadRequest)
+			return
+		}
+		type item struct {
+			Index     int       `json:"index"`
+			Embedding []float32 `json:"embedding"`
+		}
+		var data []item
+		for i, text := range req.Input {
+			vec := make([]float32, 64)
+			for word := range words(text) {
+				h := fnv.New32a()
+				h.Write([]byte(word))
+				vec[h.Sum32()%64]++
+			}
+			data = append(data, item{i, vec})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": data})
 	})
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sekrit" {
@@ -252,6 +281,9 @@ func fakeOpenAI(t *testing.T) *httptest.Server {
 			return
 		}
 		reply := fmt.Sprintf("[%s] %d messages; last: %s", req.Model, len(req.Messages), req.Messages[len(req.Messages)-1].Content)
+		if req.Messages[0].Role == "system" {
+			reply += " | system: " + req.Messages[0].Content
+		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": reply}}},
 		})
@@ -272,6 +304,12 @@ func TestHTTPBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := srv.models.List()
+	if strings.Contains(list, "embedder") || strings.Contains(list, "ranker") {
+		t.Errorf("non-chat models offered to sessions:\n%s", list)
+	}
+	if srv.embedModel() != "fake:embedder" {
+		t.Errorf("embed model = %q", srv.embedModel())
+	}
 	if !strings.Contains(list, "openai:gpt-test") || strings.Contains(list, "opus") {
 		t.Errorf("registry not replaced by backend models:\n%s", list)
 	}

@@ -95,6 +95,10 @@ type Atom struct {
 	Name     string     `json:"name"`
 	TV       TruthValue `json:"truth_value"`
 	Outgoing []uint64   `json:"outgoing,omitempty"`
+	// STI is the atom's short-term importance (see cognition.go).
+	STI float64 `json:"sti,omitempty"`
+	// Inferred marks links derived by Infer rather than asserted.
+	Inferred bool `json:"inferred,omitempty"`
 }
 
 func (a *Atom) IsNode() bool { return a.Type <= NumberNode }
@@ -148,7 +152,12 @@ func (g *KnowledgeGraph) AddLink(typ AtomType, outgoing []uint64, tv TruthValue)
 	// AddNode does for nodes.
 	for _, existing := range g.byType[typ] {
 		if slices.Equal(existing.Outgoing, outgoing) {
-			existing.TV = existing.TV.Merge(tv)
+			if existing.Inferred {
+				// A stated fact replaces a derived guess outright.
+				existing.TV, existing.Inferred = tv, false
+			} else {
+				existing.TV = existing.TV.Merge(tv)
+			}
 			return existing
 		}
 	}
@@ -221,9 +230,21 @@ func (g *KnowledgeGraph) Stats() string {
 			links++
 		}
 	}
-	fmt.Fprintf(&b, "nodes: %d\nlinks: %d\n", nodes, links)
+	inferred := 0
+	for _, a := range g.atoms {
+		if a.Inferred {
+			inferred++
+		}
+	}
+	fmt.Fprintf(&b, "nodes: %d\nlinks: %d\ninferred: %d\n", nodes, links, inferred)
 	fmt.Fprintf(&b, "types:\n")
-	for typ, atoms := range g.byType {
+	types := make([]AtomType, 0, len(g.byType))
+	for typ := range g.byType {
+		types = append(types, typ)
+	}
+	sort.Slice(types, func(i, j int) bool { return types[i] < types[j] })
+	for _, typ := range types {
+		atoms := g.byType[typ]
 		fmt.Fprintf(&b, "  %s: %d\n", typ, len(atoms))
 	}
 	return b.String()
@@ -303,10 +324,55 @@ func ParseAtomType(name string) (AtomType, bool) {
 //
 //	node TypeName name [strength confidence]
 //	link TypeName id id... [tv strength confidence]
+//	infer [limit]
+//	stimulate id [amount]
+//	tick
 //
-// It returns the atom created or revised.
+// It returns the atom created, revised or stimulated, if there is one.
 func (g *KnowledgeGraph) Exec(cmd string) (*Atom, error) {
 	f := strings.Fields(cmd)
+	if len(f) > 0 {
+		switch f[0] {
+		case "infer":
+			limit := 0
+			if len(f) == 2 {
+				n, err := strconv.Atoi(f[1])
+				if err != nil || n <= 0 {
+					return nil, fmt.Errorf("infer limit must be a positive number")
+				}
+				limit = n
+			} else if len(f) > 2 {
+				return nil, fmt.Errorf("usage: infer [limit]")
+			}
+			g.Infer(limit)
+			return nil, nil
+		case "tick":
+			if len(f) != 1 {
+				return nil, fmt.Errorf("usage: tick")
+			}
+			g.Tick()
+			return nil, nil
+		case "stimulate":
+			if len(f) != 2 && len(f) != 3 {
+				return nil, fmt.Errorf("usage: stimulate id [amount]")
+			}
+			id, err := strconv.ParseUint(f[1], 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("bad atom id %q", f[1])
+			}
+			amount := 1.0
+			if len(f) == 3 {
+				if amount, err = strconv.ParseFloat(f[2], 64); err != nil || amount <= 0 || math.IsInf(amount, 0) {
+					return nil, fmt.Errorf("amount must be a positive number")
+				}
+			}
+			if err := g.Stimulate(id, amount); err != nil {
+				return nil, err
+			}
+			a, _ := g.GetAtom(id)
+			return a, nil
+		}
+	}
 	if len(f) < 3 {
 		return nil, fmt.Errorf("usage: node Type name [s c] | link Type id... [tv s c]")
 	}
