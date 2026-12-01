@@ -27,6 +27,7 @@ type snapshot struct {
 	NextAtom    uint64         `json:"next_atom"`
 	Atoms       []*Atom        `json:"atoms"`
 	RAG         []ragChunk     `json:"rag,omitempty"`
+	Topology    *overlay       `json:"topology,omitempty"`
 }
 
 type sessionState struct {
@@ -60,6 +61,7 @@ func (s *Server) snapshot() *snapshot {
 	}
 	snap.NextSession = s.nextID.Load()
 	snap.Atoms, snap.NextAtom = s.graph.export()
+	snap.Topology = s.topology.exportOverlay()
 	s.rag.mu.RLock()
 	snap.RAG = append([]ragChunk(nil), s.rag.chunks...)
 	s.rag.mu.RUnlock()
@@ -131,6 +133,9 @@ func (s *Server) LoadState() error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 
+	if err := s.topology.restoreOverlay(snap.Topology); err != nil {
+		return fmt.Errorf("%s: topology: %w", path, err)
+	}
 	s.rag.mu.Lock()
 	s.rag.chunks = snap.RAG
 	s.rag.mu.Unlock()

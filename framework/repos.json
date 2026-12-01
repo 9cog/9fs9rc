@@ -35,7 +35,7 @@
       "repo": "9cog/airc",
       "role": "rc shell and 9cog.rc commands",
       "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "5f438a17ce1f8cb6aea78223898214bf35748b14"
+      "commit": "fdbd9df3969d3e1ffb7a8ca8e0083ab3a987499b"
     },
     {
       "repo": "9cog/cogpwsh",
@@ -45,9 +45,9 @@
     },
     {
       "repo": "9cog/120c",
-      "role": "120-cell model in Python (not wired to aifs)",
+      "role": "120-cell model and visualization; exchanges topology JSON with aifs",
       "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "437d47b67c75cd729c43e0f83e96cff411498167"
+      "commit": "00ebf87f72ebe6a61f820f806a737af0de12d7a8"
     }
   ]
 }

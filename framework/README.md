@@ -141,6 +141,25 @@ chunks without asking the model; `rag/docs` lists what is indexed;
 similarity only (no keyword ranking, no reranker), and needs an embedding model
 in the backend (`-embed-model`, or the first one aichat lists).
 
+### 5. Map an organization onto the topology
+
+The topology is the 120-cell: 600 vertices (people, services, ideas), 1200
+edges (ties between them) and 120 cells (working groups).
+
+```rc
+echo 'name vertex 0 alice' > /ai/topology/ctl
+echo 'name cell 3 platform team' > /ai/topology/ctl
+echo 'weight 0 1 2.5' > /ai/topology/ctl      # only between joined vertices
+cat /ai/topology/vertices                      # id, name, influence, 3D position
+cat /ai/topology/json > topology.json          # everything, for other tools
+```
+
+[120c](https://github.com/9cog/120c) reads that JSON, analyses and draws it,
+and can send names, weights and the phase back by writing a document to
+`/ai/topology/import` (read the same file for the result). An import is applied
+whole or not at all, and only if it describes the same geometry.
+`aifs -dump-topology` prints the document without starting the server.
+
 ## Core Concepts
 
 ### AI-as-Filesystem
@@ -164,7 +183,7 @@ in the backend (`-embed-model`, or the first one aichat lists).
 ├── complete            # one-shot prompt, no session (result kept per user)
 ├── embed               # text in, embedding vector out
 ├── rag/                # add, docs, search, query, ctl
-├── topology/           # vertices, edges, cells, lifecycle (120-cell seeded)
+├── topology/           # vertices, edges, cells, lifecycle, json, import, ctl
 └── config              # read-only server settings
 ```
 
@@ -183,7 +202,7 @@ replies, the knowledge graph with deduction and attention, `complete`, `embed`,
 `aichat --serve`, with a stand-in provider behind it.
 
 Not done: authentication; a Linux kernel mount has not been tried; the
-knowledge graph is not fed from cogpwsh nor the topology from 120c's data; the
+knowledge graph is not fed from cogpwsh; the
 Hurd/Cognumach bridge described in cogpwsh's AGI-OS notes does not exist.
 
 ### Sibling repositories

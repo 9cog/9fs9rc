@@ -291,6 +291,32 @@ func FSTree(srv *Server) *FSNode {
 				return fmt.Errorf("unknown phase: %s", phase)
 			},
 		)
+		// json is the whole topology in the format 120c reads; import
+		// takes a document in the same format back (see topology_io.go).
+		topology.Children["json"] = file("json", func() string { return srv.topology.ExportJSON() })
+		topology.Children["ctl"] = rwfile("ctl",
+			func() string { return "name vertex ID label\nname cell ID label\nweight FROM TO value\n" },
+			func(data string) error {
+				var firstErr error
+				for _, line := range strings.Split(data, "\n") {
+					if strings.TrimSpace(line) == "" {
+						continue
+					}
+					if err := srv.topology.Exec(line); err != nil && firstErr == nil {
+						firstErr = err
+					}
+				}
+				srv.changed()
+				return firstErr
+			},
+		)
+		topology.Children["import"] = closeFile("import", func(_, doc string) (string, error) {
+			result, err := srv.topology.Import([]byte(doc))
+			if err == nil {
+				srv.changed()
+			}
+			return result, err
+		})
 		root.Children["topology"] = topology
 	}
 

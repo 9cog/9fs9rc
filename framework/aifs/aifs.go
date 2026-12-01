@@ -75,6 +75,9 @@ func NewServer(cfg *Config) *Server {
 	return s
 }
 
+// TopologyJSON returns the topology in the exchange format 120c reads.
+func (s *Server) TopologyJSON() string { return s.topology.ExportJSON() }
+
 // SetBackend replaces the LLM backend (nil disables it).
 func (s *Server) SetBackend(c Completer) {
 	s.mu.Lock()

@@ -57,6 +57,7 @@ type Topology struct {
 	cells     []Cell
 	phase     LifecyclePhase
 	edgeIndex map[int][]int
+	overlay   overlay
 }
 
 func NewTopology() *Topology {
@@ -64,6 +65,7 @@ func NewTopology() *Topology {
 		vertices: make([]Vertex, 0), edges: make([]Edge, 0),
 		cells: make([]Cell, 0), phase: PhaseEmergence,
 		edgeIndex: make(map[int][]int),
+		overlay:   overlay{VertexNames: map[int]string{}, CellNames: map[int]string{}},
 	}
 }
 

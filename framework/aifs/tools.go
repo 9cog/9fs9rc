@@ -284,6 +284,54 @@ func userFile(name string, run func(user, input string) (string, error)) *FSNode
 	return node
 }
 
+// closeFile is a file for input that can be far larger than one 9P
+// message: everything written to one open file is collected and handed to
+// run when the file is closed. Reading the file afterwards reports how
+// that went ("error: ..." on failure), per user, since a failure at close
+// is easy to miss.
+func closeFile(name string, run func(user, input string) (string, error)) *FSNode {
+	var mu sync.Mutex
+	results := make(map[string]string)
+	node := rwfile(name, func() string { return "" }, nil)
+	node.OpenFn = func(user string) (*FSNode, error) {
+		var buf strings.Builder
+		var bufMu sync.Mutex
+		return &FSNode{Name: name, Mode: node.Mode, Path: node.Path,
+			ReadFn: func() string {
+				mu.Lock()
+				defer mu.Unlock()
+				return results[user]
+			},
+			WriteFn: func(data string) error {
+				bufMu.Lock()
+				defer bufMu.Unlock()
+				if buf.Len()+len(data) > 16<<20 {
+					return errors.New("input larger than 16 MB")
+				}
+				buf.WriteString(data)
+				return nil
+			},
+			CloseFn: func() error {
+				bufMu.Lock()
+				input := buf.String()
+				bufMu.Unlock()
+				if strings.TrimSpace(input) == "" {
+					return nil // opened only for reading
+				}
+				result, err := run(user, input)
+				if err != nil {
+					result = fmt.Sprintf("error: %v\n", err)
+				}
+				mu.Lock()
+				results[user] = result
+				mu.Unlock()
+				return err
+			},
+		}, nil
+	}
+	return node
+}
+
 // toolNodes adds the stateless AI files: complete, embed and rag.
 func toolNodes(srv *Server, root *FSNode) {
 	ctx := context.Background()
@@ -333,51 +381,15 @@ func toolNodes(srv *Server, root *FSNode) {
 		},
 	)
 
-	// A document can be far larger than one 9P message, so add collects
-	// everything written to one open file and indexes it when the file is
-	// closed. The first line is the document's name. Reading add afterwards
-	// reports how that went, since a failure at close is easy to miss.
-	var mu sync.Mutex
-	results := make(map[string]string)
-	add := rwfile("add", func() string { return "" }, nil)
-	add.OpenFn = func(user string) (*FSNode, error) {
-		var buf strings.Builder
-		var bufMu sync.Mutex
-		return &FSNode{Name: "add", Mode: add.Mode, Path: add.Path,
-			ReadFn: func() string {
-				mu.Lock()
-				defer mu.Unlock()
-				return results[user]
-			},
-			WriteFn: func(data string) error {
-				bufMu.Lock()
-				defer bufMu.Unlock()
-				if buf.Len()+len(data) > 16<<20 {
-					return errors.New("document larger than 16 MB")
-				}
-				buf.WriteString(data)
-				return nil
-			},
-			CloseFn: func() error {
-				bufMu.Lock()
-				doc := buf.String()
-				bufMu.Unlock()
-				if strings.TrimSpace(doc) == "" {
-					return nil // opened only for reading
-				}
-				name, text, _ := strings.Cut(doc, "\n")
-				n, err := srv.RAGAdd(ctx, name, text)
-				result := fmt.Sprintf("added %s: %d chunks\n", strings.TrimSpace(name), n)
-				if err != nil {
-					result = fmt.Sprintf("error: %v\n", err)
-				}
-				mu.Lock()
-				results[user] = result
-				mu.Unlock()
-				return err
-			},
-		}, nil
-	}
+	// The first line of what is written to add is the document's name.
+	add := closeFile("add", func(_, doc string) (string, error) {
+		name, text, _ := strings.Cut(doc, "\n")
+		n, err := srv.RAGAdd(ctx, name, text)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("added %s: %d chunks\n", strings.TrimSpace(name), n), nil
+	})
 	rag.Children["add"] = add
 	root.Children["rag"] = rag
 }

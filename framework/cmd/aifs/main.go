@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"time"
@@ -26,6 +27,7 @@ func main() {
 	model := flag.String("model", "", "model for new sessions (default "+cfg.DefaultModel+")")
 	embedModel := flag.String("embed-model", "", "model for embed and rag (default: the backend's first embedding model)")
 	state := flag.String("state", "", "file to persist sessions and the knowledge graph in (default: none, state is lost on exit)")
+	dumpTopology := flag.Bool("dump-topology", false, "print the topology as JSON (the format 120c reads) and exit")
 	debug := flag.Int("debug", 0, "go9p debug level")
 	flag.Parse()
 
@@ -55,6 +57,13 @@ func main() {
 	}
 
 	srv := aifs.NewServer(cfg)
+	if *dumpTopology {
+		if err := srv.LoadState(); err != nil {
+			log.Fatalf("loading state: %v", err)
+		}
+		fmt.Print(srv.TopologyJSON())
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := srv.SyncModels(ctx); err != nil {
 		log.Printf("could not list models from %s (%v); using built-in list", cfg.Backend.BaseURL, err)
