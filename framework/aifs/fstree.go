@@ -165,13 +165,39 @@ func FSTree(srv *Server) *FSNode {
 	models.Children["list"] = file("list", func() string { return srv.models.List() })
 	models.Children["active"] = rwfile("active",
 		func() string { return srv.models.Active() + "\n" },
-		func(data string) error { return srv.models.SetActive(strings.TrimSpace(data)) },
+		func(data string) error {
+			if err := srv.models.SetActive(strings.TrimSpace(data)); err != nil {
+				return err
+			}
+			srv.changed()
+			return nil
+		},
 	)
 	root.Children["models"] = models
 
 	if srv.config.EnableKnowledge {
 		knowledge := dir("knowledge")
 		knowledge.Children["stats"] = file("stats", func() string { return srv.graph.Stats() })
+		// ctl is the write side: one "node ..." or "link ..." command per
+		// line; reading it documents the syntax.
+		knowledge.Children["ctl"] = rwfile("ctl",
+			func() string {
+				return "node TypeName name [strength confidence]\nlink TypeName id id... [tv strength confidence]\n"
+			},
+			func(data string) error {
+				var firstErr error
+				for _, line := range strings.Split(data, "\n") {
+					if strings.TrimSpace(line) == "" {
+						continue
+					}
+					if _, err := srv.graph.Exec(line); err != nil && firstErr == nil {
+						firstErr = err
+					}
+				}
+				srv.changed()
+				return firstErr
+			},
+		)
 		knowledge.Children["concepts"] = file("concepts", func() string {
 			return strings.Join(srv.graph.ListConcepts(), "\n") + "\n"
 		})
@@ -256,6 +282,7 @@ func FSTree(srv *Server) *FSNode {
 				for p, name := range phaseNames {
 					if name == phase {
 						srv.topology.SetPhase(p)
+						srv.changed()
 						return nil
 					}
 				}
@@ -325,6 +352,7 @@ func sessionFSNode(srv *Server, sess *Session) *FSNode {
 					sess.SetContext(parts[0], parts[1])
 				}
 			}
+			srv.changed()
 			return nil
 		},
 	)
@@ -340,6 +368,7 @@ func sessionFSNode(srv *Server, sess *Session) *FSNode {
 				return fmt.Errorf("model %q not found", name)
 			}
 			sess.SetModel(name)
+			srv.changed()
 			return nil
 		},
 	)

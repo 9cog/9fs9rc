@@ -156,6 +156,33 @@ func TestNinePLargeDirAndFile(t *testing.T) {
 	}
 }
 
+func TestNinePKnowledge(t *testing.T) {
+	srv, _ := newTestServer(t)
+	alice := mount9P(t, serve9P(t, srv), "alice")
+	if err := write9P(t, alice, "knowledge/ctl", "node ConceptNode Cat\nnode ConceptNode Animal\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := write9P(t, alice, "knowledge/ctl", "link InheritanceLink 1 2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read9P(t, alice, "knowledge/concepts"); !strings.Contains(got, "1\tCat") || !strings.Contains(got, "2\tAnimal") {
+		t.Errorf("concepts = %q", got)
+	}
+	if err := write9P(t, alice, "knowledge/ctl", "link InheritanceLink 1 99"); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Errorf("bad link err = %v", err)
+	}
+	// Write then read with separate opens, as a shell does.
+	if err := write9P(t, alice, "knowledge/query", "InheritanceLink 2 1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read9P(t, alice, "knowledge/query"); !strings.Contains(got, "InheritanceLink [1 2]") {
+		t.Errorf("query = %q", got)
+	}
+	if got := read9P(t, mount9P(t, serve9P(t, srv), "bob"), "knowledge/query"); got != "" {
+		t.Errorf("bob sees alice's query: %q", got)
+	}
+}
+
 func TestNinePBackendErrorReachesClient(t *testing.T) {
 	srv, _ := newTestServer(t)
 	srv.SetBackend(nil)

@@ -29,6 +29,7 @@ type Server struct {
 	topology *Topology
 	config   *Config
 	backend  Completer
+	saveMu   sync.Mutex
 	nextID   atomic.Uint64
 }
 
@@ -123,6 +124,7 @@ func (s *Server) Ask(ctx context.Context, sess *Session, query string) (string, 
 	}
 	sess.AddMessage("user", query)
 	sess.AddMessage("assistant", reply)
+	s.changed()
 	return reply, nil
 }
 
@@ -130,6 +132,14 @@ func (s *Server) Ask(ctx context.Context, sess *Session, query string) (string, 
 // It returns ErrTooManySessions once Config.MaxSessions (if non-zero) is
 // reached.
 func (s *Server) NewSession(user string) (*Session, error) {
+	sess, err := s.newSession(user)
+	if err == nil {
+		s.changed()
+	}
+	return sess, err
+}
+
+func (s *Server) newSession(user string) (*Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if max := s.config.MaxSessions; max > 0 && len(s.sessions) >= max {

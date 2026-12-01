@@ -14,6 +14,10 @@ type Config struct {
 	// (600 vertices, 1200 edges, 120 dodecahedral cells) at startup.
 	Seed120Cell bool          `json:"seed_120cell"`
 	Backend     BackendConfig `json:"backend"`
+	// StateFile, if set, is where sessions, the knowledge graph, the active
+	// model and the lifecycle phase are saved after every change and
+	// restored from by LoadState.
+	StateFile string `json:"state_file"`
 }
 
 // BackendConfig locates the OpenAI-compatible LLM backend, normally

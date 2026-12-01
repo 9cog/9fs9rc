@@ -3,6 +3,9 @@ package aifs
 import (
 	"fmt"
 	"math"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -73,6 +76,19 @@ func (t AtomType) String() string {
 	return fmt.Sprintf("AtomType(%d)", int(t))
 }
 
+// MarshalText stores atom types by name, so saved state survives changes
+// to the numbering.
+func (t AtomType) MarshalText() ([]byte, error) { return []byte(t.String()), nil }
+
+func (t *AtomType) UnmarshalText(text []byte) error {
+	typ, ok := ParseAtomType(string(text))
+	if !ok {
+		return fmt.Errorf("unknown atom type %q", text)
+	}
+	*t = typ
+	return nil
+}
+
 type Atom struct {
 	ID       uint64     `json:"id"`
 	Type     AtomType   `json:"type"`
@@ -128,6 +144,14 @@ func (g *KnowledgeGraph) AddNode(typ AtomType, name string, tv TruthValue) *Atom
 func (g *KnowledgeGraph) AddLink(typ AtomType, outgoing []uint64, tv TruthValue) *Atom {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// Asserting a link that already exists revises its truth value, as
+	// AddNode does for nodes.
+	for _, existing := range g.byType[typ] {
+		if slices.Equal(existing.Outgoing, outgoing) {
+			existing.TV = existing.TV.Merge(tv)
+			return existing
+		}
+	}
 	atom := &Atom{ID: g.nextID, Type: typ, Outgoing: outgoing, TV: tv}
 	g.nextID++
 	g.atoms[atom.ID] = atom
@@ -210,7 +234,143 @@ func (g *KnowledgeGraph) ListConcepts() []string {
 	defer g.mu.RUnlock()
 	var names []string
 	for _, a := range g.byType[ConceptNode] {
-		names = append(names, a.Name)
+		names = append(names, fmt.Sprintf("%d\t%s\t%s", a.ID, a.Name, a.TV))
 	}
 	return names
+}
+
+// export returns a copy of every atom, ordered by ID, and the next ID.
+func (g *KnowledgeGraph) export() ([]*Atom, uint64) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	atoms := make([]*Atom, 0, len(g.atoms))
+	for _, a := range g.atoms {
+		c := *a
+		c.Outgoing = append([]uint64(nil), a.Outgoing...)
+		atoms = append(atoms, &c)
+	}
+	sort.Slice(atoms, func(i, j int) bool { return atoms[i].ID < atoms[j].ID })
+	return atoms, g.nextID
+}
+
+// restore replaces the graph with the given atoms, rebuilding the indexes.
+func (g *KnowledgeGraph) restore(atoms []*Atom, nextID uint64) error {
+	fresh := NewKnowledgeGraph()
+	for _, a := range atoms {
+		if a == nil || a.ID == 0 {
+			return fmt.Errorf("invalid atom in state")
+		}
+		if _, dup := fresh.atoms[a.ID]; dup {
+			return fmt.Errorf("duplicate atom id %d in state", a.ID)
+		}
+		fresh.atoms[a.ID] = a
+		if a.ID >= fresh.nextID {
+			fresh.nextID = a.ID + 1
+		}
+	}
+	for _, a := range atoms {
+		fresh.byType[a.Type] = append(fresh.byType[a.Type], a)
+		if a.IsNode() {
+			fresh.byName[a.Name] = append(fresh.byName[a.Name], a)
+		}
+		for _, target := range a.Outgoing {
+			if _, ok := fresh.atoms[target]; !ok {
+				return fmt.Errorf("atom %d links to missing atom %d", a.ID, target)
+			}
+			fresh.incoming[target] = append(fresh.incoming[target], a)
+		}
+	}
+	if nextID > fresh.nextID {
+		fresh.nextID = nextID
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.atoms, g.byName, g.byType, g.incoming, g.nextID = fresh.atoms, fresh.byName, fresh.byType, fresh.incoming, fresh.nextID
+	return nil
+}
+
+// ParseAtomType resolves a type name such as "ConceptNode".
+func ParseAtomType(name string) (AtomType, bool) {
+	for t, n := range atomTypeNames {
+		if n == name {
+			return t, true
+		}
+	}
+	return 0, false
+}
+
+// Exec runs one knowledge-graph command, the write side of the filesystem:
+//
+//	node TypeName name [strength confidence]
+//	link TypeName id id... [tv strength confidence]
+//
+// It returns the atom created or revised.
+func (g *KnowledgeGraph) Exec(cmd string) (*Atom, error) {
+	f := strings.Fields(cmd)
+	if len(f) < 3 {
+		return nil, fmt.Errorf("usage: node Type name [s c] | link Type id... [tv s c]")
+	}
+	typ, ok := ParseAtomType(f[1])
+	if !ok {
+		return nil, fmt.Errorf("unknown atom type: %s", f[1])
+	}
+	args := f[2:]
+	parseTV := func(a []string) (TruthValue, error) {
+		if len(a) != 2 {
+			return TruthValue{}, fmt.Errorf("truth value needs strength and confidence")
+		}
+		s, err1 := strconv.ParseFloat(a[0], 64)
+		c, err2 := strconv.ParseFloat(a[1], 64)
+		if err1 != nil || err2 != nil || s < 0 || s > 1 || c < 0 || c > 1 {
+			return TruthValue{}, fmt.Errorf("truth value must be two numbers in [0, 1]")
+		}
+		return TruthValue{Strength: s, Confidence: c}, nil
+	}
+	tv := TruthValue{Strength: 1, Confidence: 0.9}
+	switch f[0] {
+	case "node":
+		isNode := typ <= NumberNode
+		if !isNode {
+			return nil, fmt.Errorf("%s is a link type", typ)
+		}
+		if len(args) == 3 {
+			var err error
+			if tv, err = parseTV(args[1:]); err != nil {
+				return nil, err
+			}
+		} else if len(args) != 1 {
+			return nil, fmt.Errorf("usage: node Type name [strength confidence]")
+		}
+		return g.AddNode(typ, args[0], tv), nil
+	case "link":
+		if typ <= NumberNode {
+			return nil, fmt.Errorf("%s is a node type", typ)
+		}
+		for i, a := range args {
+			if a == "tv" {
+				var err error
+				if tv, err = parseTV(args[i+1:]); err != nil {
+					return nil, err
+				}
+				args = args[:i]
+				break
+			}
+		}
+		if len(args) == 0 {
+			return nil, fmt.Errorf("link needs at least one target")
+		}
+		out := make([]uint64, len(args))
+		for i, a := range args {
+			id, err := strconv.ParseUint(a, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("bad atom id %q", a)
+			}
+			if _, ok := g.GetAtom(id); !ok {
+				return nil, fmt.Errorf("atom %d does not exist", id)
+			}
+			out[i] = id
+		}
+		return g.AddLink(typ, out, tv), nil
+	}
+	return nil, fmt.Errorf("unknown command %q", f[0])
 }

@@ -24,6 +24,7 @@ func main() {
 	listen := flag.String("listen", "", "listen address (default "+cfg.ListenAddr+")")
 	backend := flag.String("backend", "", "OpenAI-compatible backend base URL (default "+cfg.Backend.BaseURL+")")
 	model := flag.String("model", "", "model for new sessions (default "+cfg.DefaultModel+")")
+	state := flag.String("state", "", "file to persist sessions and the knowledge graph in (default: none, state is lost on exit)")
 	debug := flag.Int("debug", 0, "go9p debug level")
 	flag.Parse()
 
@@ -45,6 +46,9 @@ func main() {
 	if *model != "" {
 		cfg.DefaultModel = *model
 	}
+	if *state != "" {
+		cfg.StateFile = *state
+	}
 
 	srv := aifs.NewServer(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -52,6 +56,11 @@ func main() {
 		log.Printf("could not list models from %s (%v); using built-in list", cfg.Backend.BaseURL, err)
 	}
 	cancel()
+	// A state file that cannot be read stops the server rather than being
+	// overwritten with an empty state on the next change.
+	if err := srv.LoadState(); err != nil {
+		log.Fatalf("loading state: %v", err)
+	}
 
 	ninep := aifs.NewNineP(srv)
 	ninep.Debuglevel = *debug

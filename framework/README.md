@@ -62,7 +62,10 @@ aichat --serve                       # backend on http://127.0.0.1:8000/v1
 go run ./cmd/aifs                    # 9P on 127.0.0.1:5641
 ```
 
-`aifs` flags: `-listen`, `-backend`, `-model`, `-config file.json`. If the
+`aifs` flags: `-listen`, `-backend`, `-model`, `-state file.json`,
+`-config file.json`. Without `-state`, everything is lost when the server
+exits; with it, sessions, the knowledge graph, the active model and the
+lifecycle phase are saved after every change and restored at startup. If the
 backend needs a key, put it in the environment variable named by
 `backend.api_key_env` (default `AIFS_API_KEY`); keys are never read from the
 config file. At startup the model list is taken from the backend's `/v1/models`.
@@ -86,12 +89,16 @@ With [airc](https://github.com/9cog/airc), source `9cog.rc` and use `ai 'explain
 ### 3. Query the knowledge graph
 
 ```rc
-cat /ai/knowledge/concepts
+echo 'node ConceptNode Cat' > /ai/knowledge/ctl
+echo 'node ConceptNode Animal 1.0 0.9' > /ai/knowledge/ctl
+cat /ai/knowledge/concepts            # id, name, truth value
+echo 'link InheritanceLink 1 2 tv 0.95 0.8' > /ai/knowledge/ctl
 echo 'InheritanceLink 2 1' > /ai/knowledge/query
-cat /ai/knowledge/query              # your last result (kept per user)
+cat /ai/knowledge/query               # your last result (kept per user)
 ```
 
-The query form is `LinkType atom_id [slot]`.
+Asserting a node or link that already exists revises its truth value instead
+of adding a duplicate. The query form is `LinkType atom_id [slot]`.
 
 ## Core Concepts
 
@@ -111,7 +118,7 @@ The query form is `LinkType atom_id [slot]`.
 ├── models/
 │   ├── list            # models the backend serves
 │   └── active          # model given to new sessions (read/write)
-├── knowledge/          # stats, concepts, relations, query
+├── knowledge/          # stats, concepts, relations, query, ctl (add atoms)
 ├── topology/           # vertices, edges, cells, lifecycle (120-cell seeded)
 └── config              # read-only server settings
 ```
@@ -126,9 +133,9 @@ serve other machines, put an authenticating transport in front of it.
 ### Status
 
 Working and tested end to end: sessions, model selection, the knowledge graph
-store, the 120-cell topology, and the 9P server. Not yet implemented:
-persistence (all state is in memory), streaming replies, the `complete`,
-`embed` and `rag` features, and feeding the knowledge graph from cogpwsh.
+store, the 120-cell topology, persistence, and the 9P server. Not yet
+implemented: streaming replies, the `complete`, `embed` and `rag` features,
+inference over the knowledge graph, and feeding it from cogpwsh.
 
 ## Design Principles
 
