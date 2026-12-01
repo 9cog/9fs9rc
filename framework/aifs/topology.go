@@ -25,7 +25,9 @@ var phaseNames = map[LifecyclePhase]string{
 }
 
 func (p LifecyclePhase) String() string {
-	if name, ok := phaseNames[p]; ok { return name }
+	if name, ok := phaseNames[p]; ok {
+		return name
+	}
 	return fmt.Sprintf("phase(%d)", int(p))
 }
 
@@ -55,6 +57,7 @@ type Topology struct {
 	cells     []Cell
 	phase     LifecyclePhase
 	edgeIndex map[int][]int
+	overlay   overlay
 }
 
 func NewTopology() *Topology {
@@ -62,6 +65,7 @@ func NewTopology() *Topology {
 		vertices: make([]Vertex, 0), edges: make([]Edge, 0),
 		cells: make([]Cell, 0), phase: PhaseEmergence,
 		edgeIndex: make(map[int][]int),
+		overlay:   overlay{VertexNames: map[int]string{}, CellNames: map[int]string{}},
 	}
 }
 
@@ -93,27 +97,41 @@ func (t *Topology) AddCell(name string, vertices []int) int {
 func (t *Topology) ComputeInfluence() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.vertices) == 0 { return }
+	if len(t.vertices) == 0 {
+		return
+	}
 	maxDeg := 0.0
 	deg := make(map[int]float64)
-	for _, e := range t.edges { deg[e.From] += e.Weight; deg[e.To] += e.Weight }
-	for _, d := range deg { if d > maxDeg { maxDeg = d } }
+	for _, e := range t.edges {
+		deg[e.From] += e.Weight
+		deg[e.To] += e.Weight
+	}
+	for _, d := range deg {
+		if d > maxDeg {
+			maxDeg = d
+		}
+	}
 	if maxDeg > 0 {
-		for i := range t.vertices { t.vertices[i].Influence = deg[t.vertices[i].ID] / maxDeg }
+		for i := range t.vertices {
+			t.vertices[i].Influence = deg[t.vertices[i].ID] / maxDeg
+		}
 	}
 }
 
 func (t *Topology) SetPhase(p LifecyclePhase) { t.mu.Lock(); defer t.mu.Unlock(); t.phase = p }
-func (t *Topology) Phase() LifecyclePhase { t.mu.RLock(); defer t.mu.RUnlock(); return t.phase }
+func (t *Topology) Phase() LifecyclePhase     { t.mu.RLock(); defer t.mu.RUnlock(); return t.phase }
 
 func StereographicProject(p [4]float64) [3]float64 {
 	denom := 1.0 - p[3]
-	if math.Abs(denom) < 1e-10 { denom = 1e-10 }
+	if math.Abs(denom) < 1e-10 {
+		denom = 1e-10
+	}
 	return [3]float64{p[0] / denom, p[1] / denom, p[2] / denom}
 }
 
 func (t *Topology) ListVertices() string {
-	t.mu.RLock(); defer t.mu.RUnlock()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	var b strings.Builder
 	for _, v := range t.vertices {
 		p3d := StereographicProject(v.Position)
@@ -123,20 +141,27 @@ func (t *Topology) ListVertices() string {
 }
 
 func (t *Topology) ListEdges() string {
-	t.mu.RLock(); defer t.mu.RUnlock()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	var b strings.Builder
-	for _, e := range t.edges { fmt.Fprintf(&b, "%d\t%d\t%.3f\n", e.From, e.To, e.Weight) }
+	for _, e := range t.edges {
+		fmt.Fprintf(&b, "%d\t%d\t%.3f\n", e.From, e.To, e.Weight)
+	}
 	return b.String()
 }
 
 func (t *Topology) ListCells() string {
-	t.mu.RLock(); defer t.mu.RUnlock()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	var b strings.Builder
-	for _, c := range t.cells { fmt.Fprintf(&b, "%d\t%s\t%v\n", c.ID, c.Name, c.Vertices) }
+	for _, c := range t.cells {
+		fmt.Fprintf(&b, "%d\t%s\t%v\n", c.ID, c.Name, c.Vertices)
+	}
 	return b.String()
 }
 
 func (t *Topology) LifecycleStatus() string {
-	t.mu.RLock(); defer t.mu.RUnlock()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return fmt.Sprintf("phase: %s\nvertices: %d\nedges: %d\ncells: %d\n", t.phase, len(t.vertices), len(t.edges), len(t.cells))
 }

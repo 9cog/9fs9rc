@@ -21,10 +21,18 @@ jobs:
         with:
           go-version-file: framework/go.mod
 
+      - name: Format
+        working-directory: framework
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        working-directory: framework
+        run: go vet ./...
+
       - name: Build
         working-directory: framework
         run: go build ./...
 
       - name: Test
         working-directory: framework
-        run: go test -v -count=1 ./...
+        run: go test -race -count=1 ./...
