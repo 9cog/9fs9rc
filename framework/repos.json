@@ -1,53 +1,53 @@
 {
-  "note": "Commits of the sibling repositories this framework was last checked against. Update after merging.",
+  "note": "Commits of the sibling repositories this framework was last checked against, on their default branches.",
   "repos": [
     {
       "repo": "9-p9/go9p",
       "role": "9P2000 library aifs is built on",
-      "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "412f6c842edfb0844daa8668002e8f7db6f081f3"
+      "branch": "master",
+      "commit": "e7ea53fe501337dfa45abc8661bef3b626c82bad"
     },
     {
       "repo": "9-p9/diod",
       "role": "9P2000.L server (not wired to aifs)",
-      "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "ee4221b51601ec8d7aaef02a1a82546561230ec5"
+      "branch": "master",
+      "commit": "6bffa0d2b36bb60ff606b927ebbd824f9f95b7b9"
     },
     {
       "repo": "9-p9/lua9p",
       "role": "Lua 9P client",
-      "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "e578746a51e0b108eb7bd6518d83aca0c06c23e2"
+      "branch": "master",
+      "commit": "2ad317d92879af7103290c73d5ce99def33cb7aa"
     },
     {
       "repo": "9-p9/plan9",
       "role": "Plan 9 reference sources",
-      "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "2e39e5dd3c27bf41915668bcc5abc64773ec183f"
+      "branch": "main",
+      "commit": "982ba5efccedadcff79ebcdefc0acbb43bf5a3c4"
     },
     {
       "repo": "9cog/aichat",
       "role": "LLM backend (aichat --serve)",
-      "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "3325ab279cfb89274a36286a496e48769f478428"
+      "branch": "main",
+      "commit": "a56ca1bc9df70407aeb0eeca85358622878bba7f"
     },
     {
       "repo": "9cog/airc",
       "role": "rc shell and 9cog.rc commands",
-      "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "fdbd9df3969d3e1ffb7a8ca8e0083ab3a987499b"
+      "branch": "master",
+      "commit": "e710ce2fd00e23700912e69205f6e4d9c143f3bb"
     },
     {
       "repo": "9cog/cogpwsh",
       "role": "OpenCog atoms in PowerShell (not wired to aifs)",
-      "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "b8490f9aff9710876c35f2bed163c112e1d52c8a"
+      "branch": "master",
+      "commit": "6356bec133cb118a340cd884e703c04aa7c26dd3"
     },
     {
       "repo": "9cog/120c",
       "role": "120-cell model and visualization; exchanges topology JSON with aifs",
-      "branch": "claude/consolidate-repos-framework-Uy8EC",
-      "commit": "00ebf87f72ebe6a61f820f806a737af0de12d7a8"
+      "branch": "main",
+      "commit": "dc41524ddf38dd423103825b79525849a2933ff8"
     }
   ]
 }
