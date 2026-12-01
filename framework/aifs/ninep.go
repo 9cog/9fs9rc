@@ -177,6 +177,15 @@ func (n *NineP) Read(req *go9p.SrvReq) {
 		n.readDir(req, fid)
 		return
 	}
+	if fid.handle.ReadAtFn != nil {
+		data, err := fid.handle.ReadAtFn(tc.Offset, tc.Count)
+		if err != nil {
+			req.RespondError(toError(err))
+			return
+		}
+		req.RespondRread(data)
+		return
+	}
 	if tc.Offset == 0 || fid.data == nil {
 		// Snapshot once per pass so a multi-message read sees one
 		// consistent version of a synthetic file.

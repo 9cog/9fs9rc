@@ -109,6 +109,12 @@ func (s *Server) SyncModels(ctx context.Context) error {
 // Ask sends a user query through the session's conversation to the LLM
 // backend and records both sides. On failure the history is unchanged.
 func (s *Server) Ask(ctx context.Context, sess *Session, query string) (string, error) {
+	return s.ask(ctx, sess, query, nil)
+}
+
+// ask runs one exchange. If emit is non-nil it receives the reply as it is
+// produced (in one piece when the backend cannot stream).
+func (s *Server) ask(ctx context.Context, sess *Session, query string, emit func(string)) (string, error) {
 	backend := s.completer()
 	if backend == nil {
 		return "", ErrNoBackend
@@ -118,7 +124,16 @@ func (s *Server) Ask(ctx context.Context, sess *Session, query string) (string, 
 	defer sess.askMu.Unlock()
 
 	msgs, model := sess.prompt(query)
-	reply, err := backend.Complete(ctx, model, msgs)
+	var reply string
+	var err error
+	if streamer, ok := backend.(StreamCompleter); ok && emit != nil {
+		reply, err = streamer.CompleteStream(ctx, model, msgs, emit)
+	} else {
+		reply, err = backend.Complete(ctx, model, msgs)
+		if err == nil && emit != nil {
+			emit(reply)
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -183,6 +198,7 @@ func (s *Server) ListSessions() []*Session {
 type Session struct {
 	mu        sync.RWMutex
 	askMu     sync.Mutex
+	stream    *replyStream // the most recent streamed reply, if any
 	node      *FSNode
 	ID        uint64
 	User      string

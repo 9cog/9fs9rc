@@ -26,6 +26,10 @@ type FSNode struct {
 	// that open's reads and writes. It is what gives clone files their
 	// per-open state.
 	OpenFn func(user string) (*FSNode, error)
+	// ReadAtFn, if set, replaces ReadFn for files whose content arrives
+	// over time: it may block until data at offset exists, and returns no
+	// data at the end of the file.
+	ReadAtFn func(offset uint64, count uint32) ([]byte, error)
 	// LookupFn and ListFn supply children that come and go at runtime.
 	LookupFn func(name string) *FSNode
 	ListFn   func() []*FSNode
@@ -329,6 +333,41 @@ func sessionFSNode(srv *Server, sess *Session) *FSNode {
 			return err
 		},
 	)
+	// stream is ctl without the wait: writing a query returns at once, and
+	// reading then follows the reply as the model produces it. Each open
+	// follows the reply that was current when it was opened (or that it
+	// started itself).
+	stream := rwfile("stream", func() string { return "" }, nil)
+	stream.OpenFn = func(string) (*FSNode, error) {
+		var mu sync.Mutex
+		cur := sess.currentStream()
+		return &FSNode{Name: "stream", Mode: stream.Mode, Path: stream.Path,
+			ReadAtFn: func(offset uint64, count uint32) ([]byte, error) {
+				mu.Lock()
+				following := cur
+				mu.Unlock()
+				if following == nil {
+					return nil, nil
+				}
+				return following.ReadAt(offset, count)
+			},
+			WriteFn: func(data string) error {
+				query := strings.TrimSpace(data)
+				if query == "" {
+					return nil
+				}
+				started, err := srv.AskStream(sess, query)
+				if err != nil {
+					return err
+				}
+				mu.Lock()
+				cur = started
+				mu.Unlock()
+				return nil
+			},
+		}, nil
+	}
+	d.Children["stream"] = stream
 	d.Children["history"] = file("history", func() string { return sess.History() })
 	d.Children["context"] = rwfile("context",
 		func() string {

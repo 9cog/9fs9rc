@@ -79,10 +79,13 @@ mount -t 9p -o trans=tcp,port=5641,version=9p2000,uname=$USER 127.0.0.1 /ai
 
 ```rc
 id=`{cat /ai/sessions/clone}          # each open of clone makes a new session
-echo 'explain quicksort' > /ai/sessions/$id/ctl   # blocks until answered
-cat /ai/sessions/$id/ctl              # the answer
+echo 'explain quicksort' > /ai/sessions/$id/stream   # returns at once
+cat /ai/sessions/$id/stream           # prints the answer as it is produced
 cat /ai/sessions/$id/history          # the whole conversation
 ```
+
+For scripts, `ctl` is the blocking form: the write returns when the answer is
+complete (or fails), and reading `ctl` gives the latest answer.
 
 With [airc](https://github.com/9cog/airc), source `9cog.rc` and use `ai 'explain quicksort'`.
 
@@ -111,6 +114,7 @@ of adding a duplicate. The query form is `LinkType atom_id [slot]`.
 │   ├── clone           # open + read: allocates a session, returns its ID
 │   └── {id}/           # mode 0700, owned by the user who cloned it
 │       ├── ctl         # write a query (blocks); read the latest answer
+│       ├── stream      # write a query (returns at once); read follows the answer
 │       ├── history     # full conversation log
 │       ├── context     # key=value lines sent to the model as context
 │       ├── model       # this session's model (read/write)
@@ -133,8 +137,9 @@ serve other machines, put an authenticating transport in front of it.
 ### Status
 
 Working and tested end to end: sessions, model selection, the knowledge graph
-store, the 120-cell topology, persistence, and the 9P server. Not yet
-implemented: streaming replies, the `complete`, `embed` and `rag` features,
+store, the 120-cell topology, persistence, streaming replies, and the 9P
+server. Not yet
+implemented: the `complete`, `embed` and `rag` features,
 inference over the knowledge graph, and feeding it from cogpwsh.
 
 ## Design Principles

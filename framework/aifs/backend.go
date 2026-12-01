@@ -1,6 +1,7 @@
 package aifs
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -104,6 +105,113 @@ func (b *HTTPBackend) Complete(ctx context.Context, model string, msgs []Message
 		return "", errors.New("backend: response has no choices")
 	}
 	return resp.Choices[0].Message.Content, nil
+}
+
+// CompleteStream implements StreamCompleter using server-sent events. A
+// backend that ignores the stream request and answers with plain JSON is
+// handled too.
+func (b *HTTPBackend) CompleteStream(ctx context.Context, model string, msgs []Message, emit func(string)) (string, error) {
+	payload := struct {
+		Model    string        `json:"model"`
+		Messages []chatMessage `json:"messages"`
+		Stream   bool          `json:"stream"`
+	}{Model: model, Stream: true}
+	for _, m := range msgs {
+		payload.Messages = append(payload.Messages, chatMessage{Role: m.Role, Content: m.Content})
+	}
+	buf, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.BaseURL+"/chat/completions", bytes.NewReader(buf))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if b.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+b.APIKey)
+	}
+	resp, err := b.Client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("backend: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		msg := strings.TrimSpace(string(data))
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return "", fmt.Errorf("backend: %s: %s", resp.Status, msg)
+	}
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		var whole struct {
+			Choices []struct {
+				Message chatMessage `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&whole); err != nil {
+			return "", fmt.Errorf("backend: %w", err)
+		}
+		if len(whole.Choices) == 0 {
+			return "", errors.New("backend: response has no choices")
+		}
+		emit(whole.Choices[0].Message.Content)
+		return whole.Choices[0].Message.Content, nil
+	}
+
+	var reply strings.Builder
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	finished := false
+	for sc.Scan() {
+		data, ok := strings.CutPrefix(sc.Text(), "data:")
+		if !ok {
+			continue // blank separators, comments, other SSE fields
+		}
+		data = strings.TrimSpace(data)
+		if data == "[DONE]" {
+			finished = true
+			break
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+				FinishReason *string `json:"finish_reason"`
+			} `json:"choices"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return "", fmt.Errorf("backend: bad stream event: %w", err)
+		}
+		if chunk.Error != nil {
+			return "", fmt.Errorf("backend: %s", chunk.Error.Message)
+		}
+		for _, c := range chunk.Choices {
+			if c.Delta.Content != "" {
+				reply.WriteString(c.Delta.Content)
+				emit(c.Delta.Content)
+			}
+			if c.FinishReason != nil {
+				finished = true
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return "", fmt.Errorf("backend: stream interrupted: %w", err)
+	}
+	// A connection that drops mid-reply ends the body without an error;
+	// without a finish marker the reply is incomplete and must not be
+	// recorded as if it were whole.
+	if !finished {
+		return "", errors.New("backend: stream ended before the reply was complete")
+	}
+	return reply.String(), nil
 }
 
 // ListModels returns the model IDs the backend serves.
