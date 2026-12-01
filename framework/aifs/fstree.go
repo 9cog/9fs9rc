@@ -1,9 +1,14 @@
 package aifs
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -11,10 +16,19 @@ import (
 type FSNode struct {
 	Name     string
 	Mode     uint32
+	Path     uint64 // unique, stable identifier (the 9P qid path)
+	Owner    string // if set, only this user may enter or open the node
 	Children map[string]*FSNode
 	ReadFn   func() string
 	WriteFn  func(data string) error
-	parent   *FSNode
+
+	// OpenFn, if set, runs on every open and returns the node that serves
+	// that open's reads and writes. It is what gives clone files their
+	// per-open state.
+	OpenFn func(user string) (*FSNode, error)
+	// LookupFn and ListFn supply children that come and go at runtime.
+	LookupFn func(name string) *FSNode
+	ListFn   func() []*FSNode
 }
 
 const (
@@ -23,46 +37,127 @@ const (
 	ModeRW   = 0666
 )
 
+// ErrPermission is returned when a user may not access a node.
+var ErrPermission = errors.New("permission denied")
+
+var nextPath atomic.Uint64
+
+// IsDir reports whether the node is a directory.
+func (n *FSNode) IsDir() bool { return n.Mode&0040000 != 0 }
+
+// CanAccess reports whether user may enter or open the node.
+func (n *FSNode) CanAccess(user string) bool { return n.Owner == "" || n.Owner == user }
+
+// Walk returns the named child, or nil.
+func (n *FSNode) Walk(name string) *FSNode {
+	if c, ok := n.Children[name]; ok {
+		return c
+	}
+	if n.LookupFn != nil {
+		return n.LookupFn(name)
+	}
+	return nil
+}
+
+// List returns the node's children: static ones sorted by name, then
+// dynamic ones in the order ListFn gives them.
+func (n *FSNode) List() []*FSNode {
+	out := make([]*FSNode, 0, len(n.Children))
+	for _, c := range n.Children {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	if n.ListFn != nil {
+		out = append(out, n.ListFn()...)
+	}
+	return out
+}
+
+// Open returns the node that serves I/O for one open of n by user.
+func (n *FSNode) Open(user string) (*FSNode, error) {
+	if !n.CanAccess(user) {
+		return nil, ErrPermission
+	}
+	if n.OpenFn != nil {
+		return n.OpenFn(user)
+	}
+	return n, nil
+}
+
+// Lookup resolves a slash-separated path below n, checking access for user
+// at every step.
+func (n *FSNode) Lookup(user, path string) (*FSNode, error) {
+	cur := n
+	for _, name := range strings.Split(strings.Trim(path, "/"), "/") {
+		if name == "" {
+			continue
+		}
+		if !cur.CanAccess(user) {
+			return nil, ErrPermission
+		}
+		if cur = cur.Walk(name); cur == nil {
+			return nil, fmt.Errorf("%s: file not found", path)
+		}
+	}
+	return cur, nil
+}
+
 // FSTree builds the complete AI filesystem tree from a server instance.
 func FSTree(srv *Server) *FSNode {
 	root := dir("ai")
 
 	features := dir("features")
 	features.Children["chat"] = file("chat", func() string {
-		return "name: chat\ntype: conversational\ndescription: Multi-turn conversational AI with session state\nproviders: anthropic, openai, google, cohere\n"
+		return "name: chat\ntype: conversational\ndescription: Multi-turn conversational AI with session state\nstatus: available\n"
 	})
-	features.Children["complete"] = file("complete", func() string {
-		return "name: complete\ntype: code-completion\ndescription: Code completion and generation\nproviders: anthropic, openai\n"
-	})
-	features.Children["embed"] = file("embed", func() string {
-		return "name: embed\ntype: embeddings\ndescription: Text embeddings for semantic search\nproviders: openai, cohere, google\n"
-	})
-	features.Children["rag"] = file("rag", func() string {
-		return "name: rag\ntype: retrieval-augmented-generation\ndescription: Query documents with embeddings + BM25 ranking\nproviders: all (via embedding provider)\n"
-	})
+	for _, f := range []struct{ name, typ, desc string }{
+		{"complete", "code-completion", "Code completion and generation"},
+		{"embed", "embeddings", "Text embeddings for semantic search"},
+		{"rag", "retrieval-augmented-generation", "Query documents with embeddings + BM25 ranking"},
+	} {
+		f := f
+		features.Children[f.name] = file(f.name, func() string {
+			return fmt.Sprintf("name: %s\ntype: %s\ndescription: %s\nstatus: planned\n", f.name, f.typ, f.desc)
+		})
+	}
 	root.Children["features"] = features
 
+	// sessions/clone follows the /net/tcp/clone convention: each open
+	// allocates a session owned by the opening user, and reading that open
+	// file returns the new session's ID. Per-open state means concurrent
+	// clients can never see each other's ID.
 	sessions := dir("sessions")
-	newDir := dir("new")
-	newDir.Children["ctl"] = rwfile("ctl",
-		func() string { return "write a username to create a new session\n" },
-		func(data string) error {
-			user := strings.TrimSpace(data)
-			if user == "" { user = "anonymous" }
-			sess := srv.NewSession(user)
-			newDir.Children["ctl"].ReadFn = func() string {
-				return fmt.Sprintf("/ai/sessions/%d\n", sess.ID)
-			}
-			return nil
-		},
-	)
-	sessions.Children["new"] = newDir
-	sessions.ReadFn = func() string {
-		var b strings.Builder
-		for _, sess := range srv.ListSessions() {
-			fmt.Fprintf(&b, "%d\n", sess.ID)
+	clone := file("clone", func() string { return "" })
+	clone.OpenFn = func(user string) (*FSNode, error) {
+		if user == "" {
+			user = "anonymous"
 		}
-		return b.String()
+		sess, err := srv.NewSession(user)
+		if err != nil {
+			return nil, err
+		}
+		id := strconv.FormatUint(sess.ID, 10) + "\n"
+		return &FSNode{Name: "clone", Mode: ModeFile, Path: clone.Path, ReadFn: func() string { return id }}, nil
+	}
+	sessions.Children["clone"] = clone
+	sessions.LookupFn = func(name string) *FSNode {
+		id, err := strconv.ParseUint(name, 10, 64)
+		if err != nil {
+			return nil
+		}
+		sess, ok := srv.GetSession(id)
+		if !ok {
+			return nil
+		}
+		return sess.node
+	}
+	sessions.ListFn = func() []*FSNode {
+		list := srv.ListSessions()
+		nodes := make([]*FSNode, 0, len(list))
+		for _, sess := range list {
+			nodes = append(nodes, sess.node)
+		}
+		return nodes
 	}
 	root.Children["sessions"] = sessions
 
@@ -77,43 +172,75 @@ func FSTree(srv *Server) *FSNode {
 	if srv.config.EnableKnowledge {
 		knowledge := dir("knowledge")
 		knowledge.Children["stats"] = file("stats", func() string { return srv.graph.Stats() })
-		concepts := dir("concepts")
-		concepts.ReadFn = func() string { return strings.Join(srv.graph.ListConcepts(), "\n") + "\n" }
-		knowledge.Children["concepts"] = concepts
-		relations := dir("relations")
-		relations.ReadFn = func() string {
+		knowledge.Children["concepts"] = file("concepts", func() string {
+			return strings.Join(srv.graph.ListConcepts(), "\n") + "\n"
+		})
+		knowledge.Children["relations"] = file("relations", func() string {
 			var b strings.Builder
-			for _, link := range srv.graph.GetByType(InheritanceLink) { fmt.Fprintf(&b, "%s\n", link) }
-			for _, link := range srv.graph.GetByType(SimilarityLink) { fmt.Fprintf(&b, "%s\n", link) }
-			for _, link := range srv.graph.GetByType(EvaluationLink) { fmt.Fprintf(&b, "%s\n", link) }
+			for _, link := range srv.graph.GetByType(InheritanceLink) {
+				fmt.Fprintf(&b, "%s\n", link)
+			}
+			for _, link := range srv.graph.GetByType(SimilarityLink) {
+				fmt.Fprintf(&b, "%s\n", link)
+			}
+			for _, link := range srv.graph.GetByType(EvaluationLink) {
+				fmt.Fprintf(&b, "%s\n", link)
+			}
 			return b.String()
+		})
+		// query keeps one result per user, so `echo q > query; cat query`
+		// works from a shell without users seeing each other's answers.
+		var queryMu sync.Mutex
+		answers := make(map[string]string)
+		query := rwfile("query", func() string { return "" }, nil)
+		query.OpenFn = func(user string) (*FSNode, error) {
+			return &FSNode{Name: "query", Mode: ModeRW, Path: query.Path,
+				ReadFn: func() string {
+					queryMu.Lock()
+					defer queryMu.Unlock()
+					return answers[user]
+				},
+				WriteFn: func(data string) error {
+					parts := strings.Fields(data)
+					if len(parts) < 2 {
+						return fmt.Errorf("query format: TypeName target_id [slot]")
+					}
+					targetID, err := strconv.ParseUint(parts[1], 10, 64)
+					if err != nil {
+						return err
+					}
+					slot := -1
+					if len(parts) >= 3 {
+						slot, err = strconv.Atoi(parts[2])
+						if err != nil {
+							return err
+						}
+					}
+					var linkType AtomType
+					switch parts[0] {
+					case "InheritanceLink":
+						linkType = InheritanceLink
+					case "SimilarityLink":
+						linkType = SimilarityLink
+					case "EvaluationLink":
+						linkType = EvaluationLink
+					case "MemberLink":
+						linkType = MemberLink
+					default:
+						return fmt.Errorf("unknown link type: %s", parts[0])
+					}
+					results := srv.graph.Query(linkType, targetID, slot)
+					var b strings.Builder
+					for _, r := range results {
+						fmt.Fprintf(&b, "%s\n", r)
+					}
+					queryMu.Lock()
+					answers[user] = b.String()
+					queryMu.Unlock()
+					return nil
+				}}, nil
 		}
-		knowledge.Children["relations"] = relations
-		var lastQueryResult string
-		knowledge.Children["query"] = rwfile("query",
-			func() string { return lastQueryResult },
-			func(data string) error {
-				parts := strings.Fields(data)
-				if len(parts) < 2 { return fmt.Errorf("query format: TypeName target_id [slot]") }
-				targetID, err := strconv.ParseUint(parts[1], 10, 64)
-				if err != nil { return err }
-				slot := -1
-				if len(parts) >= 3 { slot, err = strconv.Atoi(parts[2]); if err != nil { return err } }
-				var linkType AtomType
-				switch parts[0] {
-				case "InheritanceLink": linkType = InheritanceLink
-				case "SimilarityLink": linkType = SimilarityLink
-				case "EvaluationLink": linkType = EvaluationLink
-				case "MemberLink": linkType = MemberLink
-				default: return fmt.Errorf("unknown link type: %s", parts[0])
-				}
-				results := srv.graph.Query(linkType, targetID, slot)
-				var b strings.Builder
-				for _, r := range results { fmt.Fprintf(&b, "%s\n", r) }
-				lastQueryResult = b.String()
-				return nil
-			},
-		)
+		knowledge.Children["query"] = query
 		root.Children["knowledge"] = knowledge
 	}
 
@@ -127,7 +254,10 @@ func FSTree(srv *Server) *FSNode {
 			func(data string) error {
 				phase := strings.TrimSpace(data)
 				for p, name := range phaseNames {
-					if name == phase { srv.topology.SetPhase(p); return nil }
+					if name == phase {
+						srv.topology.SetPhase(p)
+						return nil
+					}
 				}
 				return fmt.Errorf("unknown phase: %s", phase)
 			},
@@ -135,80 +265,122 @@ func FSTree(srv *Server) *FSNode {
 		root.Children["topology"] = topology
 	}
 
-	root.Children["config"] = rwfile("config",
-		func() string {
-			return fmt.Sprintf("listen: %s\ndefault_model: %s\nknowledge: %v\ntopology: %v\n",
-				srv.config.ListenAddr, srv.config.DefaultModel,
-				srv.config.EnableKnowledge, srv.config.EnableTopology)
-		},
-		func(data string) error {
-			for _, line := range strings.Split(data, "\n") {
-				parts := strings.SplitN(strings.TrimSpace(line), "=", 2)
-				if len(parts) != 2 { continue }
-				if strings.TrimSpace(parts[0]) == "default_model" {
-					srv.config.DefaultModel = strings.TrimSpace(parts[1])
-				}
-			}
-			return nil
-		},
-	)
+	// config is read-only; the model for new sessions is models/active.
+	root.Children["config"] = file("config", func() string {
+		backend := srv.config.Backend.BaseURL
+		if backend == "" {
+			backend = "none"
+		}
+		return fmt.Sprintf("listen: %s\nbackend: %s\nmax_sessions: %d\nknowledge: %v\ntopology: %v\n",
+			srv.config.ListenAddr, backend, srv.config.MaxSessions,
+			srv.config.EnableKnowledge, srv.config.EnableTopology)
+	})
 	return root
 }
 
-// SessionFSNode creates a filesystem subtree for a specific session.
-func SessionFSNode(sess *Session) *FSNode {
+// sessionFSNode creates the filesystem subtree for a session. The directory
+// is owned by the session's user and closed to everyone else.
+func sessionFSNode(srv *Server, sess *Session) *FSNode {
 	d := dir(strconv.FormatUint(sess.ID, 10))
+	d.Mode = 0040000 | 0700
+	d.Owner = sess.User
+	// Writing a query to ctl blocks until the model has answered; reading
+	// ctl returns the latest answer.
 	d.Children["ctl"] = rwfile("ctl",
 		func() string {
-			if len(sess.Messages) == 0 { return "" }
-			return sess.Messages[len(sess.Messages)-1].Content + "\n"
+			if reply := sess.LastReply(); reply != "" {
+				return reply + "\n"
+			}
+			return ""
 		},
 		func(data string) error {
 			query := strings.TrimSpace(data)
-			if query == "" { return nil }
-			sess.AddMessage("user", query)
-			sess.AddMessage("assistant", fmt.Sprintf("[%s] Response to: %s", sess.Model, query))
-			return nil
+			if query == "" {
+				return nil
+			}
+			_, err := srv.Ask(context.Background(), sess, query)
+			return err
 		},
 	)
 	d.Children["history"] = file("history", func() string { return sess.History() })
 	d.Children["context"] = rwfile("context",
 		func() string {
-			sess.mu.RLock(); defer sess.mu.RUnlock()
+			sess.mu.RLock()
+			defer sess.mu.RUnlock()
+			keys := make([]string, 0, len(sess.Context))
+			for k := range sess.Context {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
 			var b strings.Builder
-			for k, v := range sess.Context { fmt.Fprintf(&b, "%s=%s\n", k, v) }
+			for _, k := range keys {
+				fmt.Fprintf(&b, "%s=%s\n", k, sess.Context[k])
+			}
 			return b.String()
 		},
 		func(data string) error {
 			for _, line := range strings.Split(data, "\n") {
 				parts := strings.SplitN(strings.TrimSpace(line), "=", 2)
-				if len(parts) == 2 { sess.SetContext(parts[0], parts[1]) }
+				if len(parts) == 2 {
+					sess.SetContext(parts[0], parts[1])
+				}
 			}
 			return nil
 		},
 	)
+	d.Children["model"] = rwfile("model",
+		func() string {
+			sess.mu.RLock()
+			defer sess.mu.RUnlock()
+			return sess.Model + "\n"
+		},
+		func(data string) error {
+			name := strings.TrimSpace(data)
+			if _, ok := srv.models.Get(name); !ok {
+				return fmt.Errorf("model %q not found", name)
+			}
+			sess.SetModel(name)
+			return nil
+		},
+	)
 	d.Children["meta"] = file("meta", func() string { return sess.Meta() })
+	for _, c := range d.Children {
+		c.Owner = sess.User
+		c.Mode &^= 0077
+	}
 	return d
 }
 
 func dir(name string) *FSNode {
-	return &FSNode{Name: name, Mode: ModeDir, Children: make(map[string]*FSNode)}
+	return &FSNode{Name: name, Mode: ModeDir, Path: nextPath.Add(1), Children: make(map[string]*FSNode)}
 }
 
 func file(name string, readFn func() string) *FSNode {
-	return &FSNode{Name: name, Mode: ModeFile, ReadFn: readFn}
+	return &FSNode{Name: name, Mode: ModeFile, Path: nextPath.Add(1), ReadFn: readFn}
 }
 
 func rwfile(name string, readFn func() string, writeFn func(string) error) *FSNode {
-	return &FSNode{Name: name, Mode: ModeRW, ReadFn: readFn, WriteFn: writeFn}
+	return &FSNode{Name: name, Mode: ModeRW, Path: nextPath.Add(1), ReadFn: readFn, WriteFn: writeFn}
 }
 
 func (n *FSNode) Stat() string {
 	modeStr := "-"
-	if n.Mode&0040000 != 0 { modeStr = "d" }
-	if n.Mode&0400 != 0 { modeStr += "r" } else { modeStr += "-" }
-	if n.Mode&0200 != 0 { modeStr += "w" } else { modeStr += "-" }
+	if n.Mode&0040000 != 0 {
+		modeStr = "d"
+	}
+	if n.Mode&0400 != 0 {
+		modeStr += "r"
+	} else {
+		modeStr += "-"
+	}
+	if n.Mode&0200 != 0 {
+		modeStr += "w"
+	} else {
+		modeStr += "-"
+	}
 	size := 0
-	if n.ReadFn != nil { size = len(n.ReadFn()) }
+	if n.ReadFn != nil {
+		size = len(n.ReadFn())
+	}
 	return fmt.Sprintf("%s %8d %s %s", modeStr, size, time.Now().Format("Jan _2 15:04"), n.Name)
 }

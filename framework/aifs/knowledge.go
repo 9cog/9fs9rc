@@ -2,6 +2,7 @@ package aifs
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 )
@@ -16,14 +17,30 @@ func (tv TruthValue) String() string {
 	return fmt.Sprintf("<%.3f, %.3f>", tv.Strength, tv.Confidence)
 }
 
+// evidenceK is the PLN "personality" constant relating confidence to an
+// evidence count: c = n / (n + k).
+const evidenceK = 1.0
+
+// maxConfidence keeps the evidence count finite for near-certain beliefs.
+const maxConfidence = 0.9999
+
+func (tv TruthValue) evidence() float64 {
+	c := math.Min(math.Max(tv.Confidence, 0), maxConfidence)
+	return evidenceK * c / (1 - c)
+}
+
+// Merge revises two independent estimates of the same belief (PLN revision):
+// evidence counts add, so agreeing observations raise confidence, and
+// strength is the evidence-weighted mean.
 func (tv TruthValue) Merge(other TruthValue) TruthValue {
-	totalConf := tv.Confidence + other.Confidence
-	if totalConf == 0 {
+	n1, n2 := tv.evidence(), other.evidence()
+	n := n1 + n2
+	if n == 0 {
 		return TruthValue{Strength: 0.5, Confidence: 0}
 	}
 	return TruthValue{
-		Strength:   (tv.Strength*tv.Confidence + other.Strength*other.Confidence) / totalConf,
-		Confidence: totalConf / (totalConf + 1),
+		Strength:   (tv.Strength*n1 + other.Strength*n2) / n,
+		Confidence: n / (n + evidenceK),
 	}
 }
 
@@ -174,7 +191,11 @@ func (g *KnowledgeGraph) Stats() string {
 	fmt.Fprintf(&b, "total_atoms: %d\n", len(g.atoms))
 	nodes, links := 0, 0
 	for _, a := range g.atoms {
-		if a.IsNode() { nodes++ } else { links++ }
+		if a.IsNode() {
+			nodes++
+		} else {
+			links++
+		}
 	}
 	fmt.Fprintf(&b, "nodes: %d\nlinks: %d\n", nodes, links)
 	fmt.Fprintf(&b, "types:\n")

@@ -40,8 +40,8 @@ from any 9P client.
 
 | Repository | Role | Language | Layer |
 |------------|------|----------|-------|
-| [9fs9rc](https://github.com/9cog/9fs9rc) | **Integration hub** — framework core, AI filesystem design | Go/C | Filesystem |
-| [go9p](https://github.com/9-p9/go9p) | 9P client/server library + AI filesystem server | Go | Protocol |
+| [9fs9rc](https://github.com/9cog/9fs9rc) | **Integration hub** — framework core, `aifs` AI filesystem server | Go/C | Filesystem |
+| [go9p](https://github.com/9-p9/go9p) | 9P client/server library that `aifs` is built on | Go | Protocol |
 | [diod](https://github.com/9-p9/diod) | Production 9P2000.L server with multi-transport | C | Protocol |
 | [lua9p](https://github.com/9-p9/lua9p) | Lightweight 9P client for scripting | Lua | Protocol |
 | [plan9](https://github.com/9-p9/plan9) | Plan 9 4th Ed — reference implementation, lib9p | C | Protocol |
@@ -52,38 +52,46 @@ from any 9P client.
 
 ## Quick Start
 
-### 1. Start the AI filesystem server
+### 1. Start the LLM backend and the AI filesystem server
+
+`aifs` does not talk to model providers itself. It forwards each exchange to an
+OpenAI-compatible endpoint, normally [aichat](https://github.com/9cog/aichat):
 
 ```bash
-go run ./cmd/aifs -listen :5641 -provider openai -model gpt-4
+aichat --serve                       # backend on http://127.0.0.1:8000/v1
+go run ./cmd/aifs                    # 9P on 127.0.0.1:5641
 ```
 
-### 2. Mount and interact from rc shell
+`aifs` flags: `-listen`, `-backend`, `-model`, `-config file.json`. If the
+backend needs a key, put it in the environment variable named by
+`backend.api_key_env` (default `AIFS_API_KEY`); keys are never read from the
+config file. At startup the model list is taken from the backend's `/v1/models`.
+
+### 2. Mount and talk to it
+
+```bash
+# Linux
+mount -t 9p -o trans=tcp,port=5641,version=9p2000,uname=$USER 127.0.0.1 /ai
+```
 
 ```rc
-9mount localhost:5641 /ai
-echo 'explain quicksort' > /ai/sessions/new/ctl
-cat /ai/sessions/1/history
+id=`{cat /ai/sessions/clone}          # each open of clone makes a new session
+echo 'explain quicksort' > /ai/sessions/$id/ctl   # blocks until answered
+cat /ai/sessions/$id/ctl              # the answer
+cat /ai/sessions/$id/history          # the whole conversation
 ```
+
+With [airc](https://github.com/9cog/airc), source `9cog.rc` and use `ai 'explain quicksort'`.
 
 ### 3. Query the knowledge graph
 
 ```rc
-cat /ai/knowledge/concepts/quicksort
-echo 'pattern InheritanceLink($x, Algorithm)' > /ai/knowledge/query
-cat /ai/knowledge/results
+cat /ai/knowledge/concepts
+echo 'InheritanceLink 2 1' > /ai/knowledge/query
+cat /ai/knowledge/query              # your last result (kept per user)
 ```
 
-### 4. Use from any language via 9P
-
-```lua
-local p9 = require '9p'
-local conn = p9.newconn(read, write)
-p9.attach(conn, "user", "/ai")
-local fid = p9.walk(conn, conn.rootfid, nil, "sessions/new/ctl")
-p9.open(conn, fid, p9.OWRITE)
-p9.write(conn, fid, 0, "what is 9P?")
-```
+The query form is `LinkType atom_id [slot]`.
 
 ## Core Concepts
 
@@ -91,24 +99,42 @@ p9.write(conn, fid, 0, "what is 9P?")
 
 ```
 /ai/
-├── features/           # Queryable AI capabilities
-├── sessions/           # Per-process conversation state
-│   └── {id}/
-│       ├── ctl         # Control: write commands, read status
-│       ├── history     # Full conversation log
-│       ├── context     # Session context (pwd, shell, etc.)
-│       └── meta        # Session metadata (model, tokens, etc.)
-├── models/             # Available LLM backends
-├── knowledge/          # Cognitive layer
-├── topology/           # Organizational modeling (120-cell)
-└── config              # Framework configuration
+├── features/           # chat (available); complete, embed, rag (planned)
+├── sessions/
+│   ├── clone           # open + read: allocates a session, returns its ID
+│   └── {id}/           # mode 0700, owned by the user who cloned it
+│       ├── ctl         # write a query (blocks); read the latest answer
+│       ├── history     # full conversation log
+│       ├── context     # key=value lines sent to the model as context
+│       ├── model       # this session's model (read/write)
+│       └── meta        # id, user, model, created, message count
+├── models/
+│   ├── list            # models the backend serves
+│   └── active          # model given to new sessions (read/write)
+├── knowledge/          # stats, concepts, relations, query
+├── topology/           # vertices, edges, cells, lifecycle (120-cell seeded)
+└── config              # read-only server settings
 ```
+
+### Security
+
+The server speaks plain 9P2000 with no authentication: a client is whoever its
+attach name says it is. Session ownership therefore prevents accidents between
+users, not a deliberate impostor. `aifs` listens on loopback by default; to
+serve other machines, put an authenticating transport in front of it.
+
+### Status
+
+Working and tested end to end: sessions, model selection, the knowledge graph
+store, the 120-cell topology, and the 9P server. Not yet implemented:
+persistence (all state is in memory), streaming replies, the `complete`,
+`embed` and `rag` features, and feeding the knowledge graph from cogpwsh.
 
 ## Design Principles
 
 1. **Everything is a file** — All services accessible via 9P file operations
 2. **Composability** — Shell pipes connect AI, knowledge, and visualization
-3. **Per-process namespaces** — Each shell gets isolated AI sessions
+3. **Per-user sessions** — Each shell clones its own session, private to its user
 4. **Protocol-first** — 9P2000 as the universal integration protocol
 5. **Language-agnostic** — Go, C, Lua, Rust, Python, PowerShell all participate
 6. **Distributed by default** — Services can run on different machines

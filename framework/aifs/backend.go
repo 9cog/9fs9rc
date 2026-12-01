@@ -1,0 +1,124 @@
+package aifs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// ErrNoBackend is returned when a session is asked something and the server
+// has no LLM backend configured.
+var ErrNoBackend = errors.New("no LLM backend configured")
+
+// Completer produces the assistant's reply to a conversation.
+type Completer interface {
+	Complete(ctx context.Context, model string, msgs []Message) (string, error)
+}
+
+// HTTPBackend talks to an OpenAI-compatible chat completions API. It is
+// meant to point at `aichat --serve`, which fronts every provider aichat
+// supports, so the framework needs no provider clients of its own.
+type HTTPBackend struct {
+	BaseURL string // e.g. http://127.0.0.1:8000/v1
+	APIKey  string // optional bearer token
+	Client  *http.Client
+}
+
+// NewHTTPBackend creates a backend for the given base URL.
+func NewHTTPBackend(baseURL, apiKey string) *HTTPBackend {
+	return &HTTPBackend{
+		BaseURL: strings.TrimRight(baseURL, "/"),
+		APIKey:  apiKey,
+		Client:  &http.Client{Timeout: 10 * time.Minute},
+	}
+}
+
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+func (b *HTTPBackend) do(ctx context.Context, method, path string, body, out any) error {
+	var rd io.Reader
+	if body != nil {
+		buf, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(buf)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, b.BaseURL+path, rd)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if b.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+b.APIKey)
+	}
+	resp, err := b.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("backend: %w", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return fmt.Errorf("backend: %w", err)
+	}
+	if resp.StatusCode/100 != 2 {
+		msg := strings.TrimSpace(string(data))
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return fmt.Errorf("backend: %s: %s", resp.Status, msg)
+	}
+	return json.Unmarshal(data, out)
+}
+
+// Complete implements Completer.
+func (b *HTTPBackend) Complete(ctx context.Context, model string, msgs []Message) (string, error) {
+	req := struct {
+		Model    string        `json:"model"`
+		Messages []chatMessage `json:"messages"`
+		Stream   bool          `json:"stream"`
+	}{Model: model}
+	for _, m := range msgs {
+		req.Messages = append(req.Messages, chatMessage{Role: m.Role, Content: m.Content})
+	}
+	var resp struct {
+		Choices []struct {
+			Message chatMessage `json:"message"`
+		} `json:"choices"`
+	}
+	if err := b.do(ctx, http.MethodPost, "/chat/completions", req, &resp); err != nil {
+		return "", err
+	}
+	if len(resp.Choices) == 0 {
+		return "", errors.New("backend: response has no choices")
+	}
+	return resp.Choices[0].Message.Content, nil
+}
+
+// ListModels returns the model IDs the backend serves.
+func (b *HTTPBackend) ListModels(ctx context.Context) ([]string, error) {
+	var resp struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := b.do(ctx, http.MethodGet, "/models", nil, &resp); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(resp.Data))
+	for _, m := range resp.Data {
+		ids = append(ids, m.ID)
+	}
+	return ids, nil
+}
